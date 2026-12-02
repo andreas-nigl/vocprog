@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>vocprog · Version 0.5.24-5</title>
-  <link rel="stylesheet" href="vocprog-enhancements.css?v=0.5.24-5">
+  <title>vocprog · Version 0.5.25</title>
+  <link rel="stylesheet" href="vocprog-enhancements.css?v=0.5.25">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCBmaWxsPSIjZmZmIiBoZWlnaHQ9IjEyOCIgcng9IjIwIiB3aWR0aD0iMTI4Ii8+PHBhdGggZD0iTTMwIDkyIDIyIDEwNmwzLTIwYy04LTgtMTItMTgtMTItMzAgMC0yNCAyMC0zOCA1Mi0zOCAzMiAwIDUwIDE2IDUwIDQwIDAgMjUtMjEgNDEtNTQgNDEtMTEgMC0yMS0yLTMxLTdaIiBmaWxsPSIjZmZmIiBzdHJva2U9IiMwNjQ3ZjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS13aWR0aD0iOC41Ii8+PHRleHQgZmlsbD0iIzA2NDdmNCIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXNpemU9IjM4IiBmb250LXdlaWdodD0iOTAwIiBsZXR0ZXItc3BhY2luZz0iLTIuMiIgc3Ryb2tlPSIjMDY0N2Y0IiBzdHJva2Utd2lkdGg9IjEuNCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgeD0iNjQiIHk9IjY5Ij5WT0M8L3RleHQ+PC9zdmc+">
   
   <!-- PWA & iOS Meta Tags -->
@@ -403,6 +403,8 @@
           in "items", falls die Form sonst separat als Vokabel erscheinen würde.
 
           Prüfe AUCH bei einzelnen Vokabeln, ob sie Verben im Infinitiv sind.
+          Jede als eigenständige Vokabel abgedruckte Verbwendung gehört vollständig sowohl in "items" als auch in "verbs". Reine Konjugationstabellen bleiben in "conjugations"; keine erfundenen zusätzlichen Vokabeln.
+          Seitenzahlen müssen aus den Fotos abgelesen werden; keine Seitenzahlen raten. Mehrere Bilder derselben Seite in einer Liste vereinigen, aber keine gedruckten Einträge weglassen.
           Erhalte bei englischen Verben die vollständige Buchwendung samt (to), Präpositionen,
           Objekten (sb./sth.), Infinitivergänzungen und Gebrauchshinweisen. Nur Lautschrift
           nicht in die Verbwendung übernehmen. Nicht auf das Grundverb verkürzen.
@@ -489,29 +491,32 @@
          parsedResponse = JSON.parse(cleanText);
       }
 
-      let newVocabs = parsedResponse.items || parsedResponse;
-      if (!Array.isArray(newVocabs) && parsedResponse.items) newVocabs = parsedResponse.items;
-
       if (!parsedResponse.detected_language_code) {
         throw new Error("Die Fremdsprache konnte nicht sicher erkannt werden. Scanbilder bleiben erhalten.");
       }
       if(parsedResponse.detected_language_code==="la-LA"){
         throw new Error("Latein ist aus VOC entfernt. Es wurden keine lateinischen Daten übernommen.");
       }
+      await window.prepareScannedImport();
       acceptScannedLanguage(parsedResponse.detected_language_code);
+      const route=window.routeScannedPages(parsedResponse);
 
       window.VOCGeneratedFrenchForms=0;
       window.VOCScanVerificationWarnings=0;
       window.VOCScanCorrected=0;
       const verbBookSelected=isSelectedVerbBook();
-      let addedCount=verbBookSelected?0:mergeVocabularies(newVocabs);
-      saveToLocalStorage();
-      const baseVerbs=await ingestVerbInfinitives(parsedResponse.verbs||[],parsedResponse.detected_language_code);
-      const countConjugations=ingestConjugations(parsedResponse.conjugations||[], parsedResponse.detected_language_code);
+      let addedCount=verbBookSelected||!route.words.length?0:mergeVocabularies(route.words.map(v=>({
+        page:v.page,foreign:v.foreign,german:v.german,sentence_foreign:v.sentence_foreign,sentence_german:v.sentence_german,
+        answerParts:v.answerParts,kind:"words",bookId:route.origin.id,lang:parsedResponse.detected_language_code
+      })));
+      if(addedCount)saveToLocalStorage();
+      const baseVerbs=await ingestVerbInfinitives(route.verbs,parsedResponse.detected_language_code,route.verbBook);
+      const countConjugations=ingestConjugations(route.conjugations, parsedResponse.detected_language_code,route.verbBook);
       updateScannedPagesUI();
       initPageInputAndSelectors();
       document.getElementById('rangeCard').classList.remove('hidden');
-      status.innerText = window.describeVOCScan({words:addedCount, infinitives:baseVerbs, conjugations:countConjugations, language:parsedResponse.detected_language_code});
+      status.innerText = [...route.notices,window.describeVOCScan({words:addedCount, infinitives:baseVerbs, conjugations:countConjugations, language:parsedResponse.detected_language_code})].join("\n");
+      window.finishScannedImport();
       rawImages = [];
       renderGallery();
     } catch (err) {
@@ -539,7 +544,14 @@
       const existing = vocabList.find(v => {
         if (v.bookId !== item.bookId || ((v.kind || "words") !== kind&&!(item.scanEvidence&&kind==="conjugation"&&v.kind==="verb-form"))) return false;
         if (verbKinds.has(kind)) {
-          if (normalized(v.infinitive || v.lemma) !== normalized(item.infinitive || item.lemma))
+          if(item.scanPageScoped){
+            // Preserve a repeated verb on another page; no cross-page overwrite.
+            if(String(v.page||"?").trim()!==pageStr)return false;
+            const key=value=>normalized(value).replace(item.lang==="en-US"?/^(?:\(to\)|to)\s+/:/$^/,"");
+            if(key(v.infinitive||v.lemma||v.verbId)!==key(item.infinitive||item.lemma||item.verbId)||
+              key(v.foreign)!==key(foreignStr)||normalized(v.german)!==normalized(germanStr))return false;
+          }
+          if (!item.scanPageScoped&&normalized(v.infinitive || v.lemma) !== normalized(item.infinitive || item.lemma))
             return false;
           return normalized(v.tense) === normalized(item.tense) &&
             normalized(v.person) === normalized(item.person);
@@ -580,6 +592,7 @@
           verification: String(item.verification || ""),
           ...(item.auxiliary?{auxiliary:item.auxiliary,auxiliaryEvidence:item.auxiliaryEvidence}:{}),
           ...(item.scanEvidence?{scanEvidence:item.scanEvidence}:{}),
+          ...(typeof item.sourceBookId==="string"?{sourceBookId:item.sourceBookId}:{}),
           ...(item.answerParts?{answerParts:item.answerParts}:{}),
           ...(item.answerRules?{answerRules:item.answerRules}:{}),
           translationVerification: String(item.translationVerification || ""),
@@ -1030,22 +1043,23 @@
 <div class="dialog-buttons"><button type="button" onclick="commitBookPicker()">Weiter</button><button type="button" onclick="document.getElementById('bookPicker').close()">Abbrechen</button></div></dialog>
 <dialog id="mergeBooksDialog" class="voc-dialog"><h3>Bücher zusammenführen</h3><label for="mergeSource">Erstes Buch (Ziel)</label><select id="mergeSource" onchange="refreshMergePreview()"></select><label for="mergeTarget">Zweites Buch</label><select id="mergeTarget" onchange="refreshMergePreview()"></select><label for="mergeName">Name des zusammengeführten Buchs</label><input id="mergeName"><p id="mergeWarning" role="status"></p><div class="dialog-buttons"><button type="button" id="mergeConfirm" onclick="confirmMergeBooks()">Zusammenführen</button><button type="button" onclick="document.getElementById('mergeBooksDialog').close()">Abbrechen</button></div></dialog>
 <dialog id="analysisDialog" class="voc-dialog wide"><div class="dialog-head"><h2>LERNANALYSE</h2><button type="button" onclick="document.getElementById('analysisDialog').close()">Schließen</button></div><label for="analysisBookSelect">Buch</label><select id="analysisBookSelect" onchange="renderSelectedBookAnalysis()"></select><div id="analysisContent"></div></dialog>
-<div class="voc-footer"><span id="connectionStatus">Online · Sync –</span><small>Version 0.5.24-5 · 27.11.26</small></div>
+<div class="voc-footer"><span id="connectionStatus">Online · Sync –</span><small>Version 0.5.25 · 02.12.26</small></div>
 <div class="analysis-float-zone" role="group" aria-label="Auswertung"><button type="button" id="analysisOpenBtn" class="analysis-open" onclick="showLearningAnalysis()" title="Lernanalyse öffnen" aria-label="Lernanalyse öffnen"><svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V11M10 20V5M16 20v-8M22 20H2"/></svg></button></div>
-<script src="vocprog-fr-reference.js?v=0.5.24-5"></script>
-<script src="vocprog-wasm-adapter.js?v=0.5.24-5"></script>
-<script src="vocprog-morphology.js?v=0.5.24-5"></script>
-<script src="vocprog-independent-reference.js?v=0.5.24-5"></script>
-<script src="vocprog-german-forms.js?v=0.5.24-5"></script>
-<script src="vocprog-english-verbs.js?v=0.5.24-5"></script>
-<script src="vocprog-tense-choices.js?v=0.5.24-5"></script>
-<script src="vocprog-verb-database.js?v=0.5.24-5"></script>
-<script src="vocprog-sentences.js?v=0.5.24-5"></script>
-<script src="vocprog-answer-rules.js?v=0.5.24-5"></script>
-<script src="vocprog-vocab-choices.js?v=0.5.24-5"></script>
-<script src="vocprog-verb-presentation.js?v=0.5.24-5"></script>
-<script src="vocprog-practice.js?v=0.5.24-5"></script>
-<script src="vocprog-page-selection.js?v=0.5.24-5"></script>
-<script src="vocprog-enhancements.js?v=0.5.24-5"></script>
+<script src="vocprog-fr-reference.js?v=0.5.25"></script>
+<script src="vocprog-wasm-adapter.js?v=0.5.25"></script>
+<script src="vocprog-morphology.js?v=0.5.25"></script>
+<script src="vocprog-independent-reference.js?v=0.5.25"></script>
+<script src="vocprog-german-forms.js?v=0.5.25"></script>
+<script src="vocprog-english-verbs.js?v=0.5.25"></script>
+<script src="vocprog-tense-choices.js?v=0.5.25"></script>
+<script src="vocprog-verb-database.js?v=0.5.25"></script>
+<script src="vocprog-sentences.js?v=0.5.25"></script>
+<script src="vocprog-answer-rules.js?v=0.5.25"></script>
+<script src="vocprog-vocab-choices.js?v=0.5.25"></script>
+<script src="vocprog-verb-presentation.js?v=0.5.25"></script>
+<script src="vocprog-practice.js?v=0.5.25"></script>
+<script src="vocprog-page-selection.js?v=0.5.25"></script>
+<script src="vocprog-scan-routing.js?v=0.5.25"></script>
+<script src="vocprog-enhancements.js?v=0.5.25"></script>
 </body>
 </html>

@@ -186,7 +186,12 @@
     books.push(b);persistMetadata();refreshBookChoices();return b;
   }
   window.openBookPicker=function(source){
+    if(analyzingVerbInput)return;
     if(!navigator.onLine){get("scanStatus").textContent="Kamera und Galerie sind für neue Scans nur online verfügbar.";return;}
+    if(rawImages.length&&pendingScanBook){
+      get("scanStatus").textContent="Weitere Bilder werden dem bereits gewählten Scanbuch zugeordnet. Für ein anderes Buch zuerst die bisherigen Bilder entfernen oder analysieren.";
+      get(source==="camera"?"cameraInput":"galleryInput").click();return;
+    }
     pendingScanBook=null;localStorage.removeItem(STORE+"_pendingScanBook");
     const modal=get("bookPicker");
     const dropdown=get("pickerBook");
@@ -217,9 +222,9 @@
       save(STORE+"_pendingScanBook",pendingScanBook);
       get("scanStatus").textContent="Verbenbuch wird nach der Spracherkennung zugeordnet.";
     }else{
-      pendingScanBook=null;
-      localStorage.removeItem(STORE+"_pendingScanBook");
       if(!book)return;
+      pendingScanBook={kind:"existing",bookId:book.id};
+      save(STORE+"_pendingScanBook",pendingScanBook);
       chooseBook(book.id);
     }
     get("bookPicker").close();
@@ -229,8 +234,12 @@
     if(!Object.prototype.hasOwnProperty.call(LANGS,language))throw Error("Unbekannte oder nicht unterstützte Sprache: "+language);
     if(pendingScanBook?.kind==="verbs"){
       const book=addBook(language,pendingScanBook.name,"verbs");
-      pendingScanBook=null;localStorage.removeItem(STORE+"_pendingScanBook");
+      pendingScanBook={kind:"existing",bookId:book.id};
+      save(STORE+"_pendingScanBook",pendingScanBook);
       chooseBook(book.id);
+    }else if(pendingScanBook?.kind==="existing"){
+      if(!books.some(book=>book.id===pendingScanBook.bookId))throw Error("Das für die Scanbilder ausgewählte Buch existiert nicht mehr. Die Bilder bleiben erhalten.");
+      chooseBook(pendingScanBook.bookId);
     }
     let b=books.find(x=>x.id===chosenBook);
     if(!b)throw Error("Vor dem Scannen bitte ein Buch auswählen.");
@@ -245,6 +254,34 @@
     refreshBookChoices();
   };
 
+  // Fetch the latest known cloud inventory before deciding whether a page can
+  // be appended. On failure keep the photos rather than trusting stale data.
+  window.prepareScannedImport=async function(){
+    if(!await syncNow())throw Error("Buchbestand konnte nicht mit dem Server abgeglichen werden. Bitte Analyse erneut starten; die Bilder bleiben erhalten.");
+  };
+  window.routeScannedPages=function(parsed){
+    const language=parsed.detected_language_code,source=books.find(b=>b.id===chosenBook);
+    const plan=window.VOCScanRouting.plan({source,books,entries:read("vocab_trainer_data_"+language,[]),language,parsed,
+      choose(candidates){
+        const choices=candidates.map((b,i)=>(i+1)+": "+bookText(b)).join("\n");
+        const selected=prompt("Mehrere gleichnamige Verbenbücher gefunden. Bitte die Nummer des Zielbuchs eingeben.\n"+choices+"\n0: Neues separates Verbenbuch\nAbbrechen: Scanbilder behalten.", "");
+        if(selected===null)return null;
+        if(selected.trim()==="0")return "new";
+        if(!/^\d+$/.test(selected.trim()))return undefined;
+        return candidates[Number(selected.trim())-1]?.id;
+      }});
+    const origin=plan.destination.newBook?addBook(language,plan.destination.name,plan.destination.kind):plan.destination;
+    const verbBook=plan.verbDestination===plan.destination?origin:
+      plan.verbDestination?.newBook?addBook(language,plan.verbDestination.name,"verbs",origin.id):plan.verbDestination;
+    // Do not change an existing verb book's source link automatically: it can
+    // be associated with an older source edition. The full scanned text is retained.
+    chooseBook(origin.id);
+    const targets=[bookKind(origin)==="vocab"?"Vokabeln: „"+origin.name+"“":null,verbBook?"Verben: „"+verbBook.name+"“":null].filter(Boolean);
+    return {...plan,notices:[...plan.notices,...(targets.length?["Scan-Ziel: "+targets.join(" · ")+"."]:[])],origin,verbBook};
+  };
+  window.finishScannedImport=function(){
+    pendingScanBook=null;localStorage.removeItem(STORE+"_pendingScanBook");
+  };
   window.isSelectedVerbBook=function(){
     return bookKind(books.find(b=>b.id===chosenBook)||{})==="verbs";
   };
@@ -408,12 +445,12 @@
     return ["être","avoir"].includes(entry.auxiliary)&&String(evidence?.text||"").trim()?
       {auxiliary:entry.auxiliary,auxiliaryEvidence:{page:String(evidence.page||entry.page||"?"),text:String(evidence.text).trim()}}:{};
   }
-  window.ingestVerbInfinitives=async function(entries,language){
+  window.ingestVerbInfinitives=async function(entries,language,routedBook=null){
     if(!Array.isArray(entries)||!entries.length||!LANGS[language])return 0;
     const valid=entries.filter(e=>e&&String(e.infinitive||"").trim()&&String(e.german||"").trim());
     if(!valid.length)return 0;
     const source=books.find(b=>b.id===chosenBook);
-    const verbBook=verbBookForSource(source,language);
+    const verbBook=routedBook||verbBookForSource(source,language);
     const payload=[];
     for(const entry of valid){
       const infinitive=String(entry.infinitive).trim();
@@ -423,7 +460,8 @@
       payload.push({bookId:verbBook.id,lang:language,kind:"verb-infinitive",
         foreign:infinitive,german:String(entry.german).trim(),page:String(entry.page||"?"),
         infinitive,verbId:wordKey,verification:"printed-lemma",
-        scanEvidence:{page:String(entry.page||"?"),source:"scan"},
+        scanEvidence:{page:String(entry.page||"?"),source:"scan"},scanPageScoped:!!routedBook,
+        ...(routedBook?{sourceBookId:bookKind(source)==="vocab"?source.id:""}:{}),
         ...scannedAuxiliary(entry),
         regularity:window.VOCFrenchReference?.conjugate(infinitive)?.regularity||"",
         sentence_foreign:"",sentence_german:""});
@@ -431,18 +469,18 @@
     const count=payload.length?mergeVocabularies(payload):0;
     if(payload.length)saveToLocalStorage();
     window.VOCGeneratedFrenchForms=0;
-    await scheduleVerbPreparation();
+    if(!routedBook)await scheduleVerbPreparation();
     return count;
   };
 
-  window.ingestConjugations=function(conjugations,language){
+  window.ingestConjugations=function(conjugations,language,routedBook=null){
     window.VOCScanVerificationWarnings=0;
     if(!Array.isArray(conjugations)||conjugations.length===0)return 0;
     const origin=books.find(b=>b.id===chosenBook);
     if(!origin)throw Error("Kein Quellbuch für Konjugationen ausgewählt.");
     const sourceBookId=origin.id;
-    let conjBook=bookKind(origin)==="verbs"?verbBookForSource(origin,language):
-      books.find(b=>b.lang===language&&bookKind(b)==="verbs"&&b.sourceBookId===origin.id);
+    let conjBook=routedBook||(bookKind(origin)==="verbs"?verbBookForSource(origin,language):
+      books.find(b=>b.lang===language&&bookKind(b)==="verbs"&&b.sourceBookId===origin.id));
     const persons=new Set(["je","j'","tu","il/elle/on","nous","vous","ils/elles"]);
     const slot={"je":0,"j'":0,"tu":1,"il/elle/on":2,"nous":3,"vous":4,"ils/elles":5};
     const items=[];
@@ -466,7 +504,7 @@
         }
         items.push({bookId:"",lang:language,kind:"conjugation",verification,
           page:String(group.page||"?"),foreign,german,
-          scanEvidence:{page:String(group.page||"?"),source:"scan",tense},...scannedAuxiliary(group),
+          scanEvidence:{page:String(group.page||"?"),source:"scan",tense},scanPageScoped:!!routedBook,...scannedAuxiliary(group),
           infinitive:String(group.infinitive).trim(),tense,person,
           sentence_foreign:"",sentence_german:""});
       }
@@ -477,7 +515,7 @@
     for(const item of items){
       persistFrenchReference(conjBook,item.infinitive);
       if(item.auxiliary){
-        const base=allVocab().find(entry=>entry.bookId===conjBook.id&&entry.kind==="verb-infinitive"&&entry.verbId===item.infinitive.toLocaleLowerCase());
+        const base=allVocab().find(entry=>entry.bookId===conjBook.id&&entry.kind==="verb-infinitive"&&entry.verbId===item.infinitive.toLocaleLowerCase()&&(!routedBook||String(entry.page)===String(item.page)));
         if(base)mergeVocabularies([{...base,...scannedAuxiliary(item),scanEvidence:item.scanEvidence}]);
       }
     }
@@ -579,11 +617,12 @@
     input.addEventListener("change",handleFileInput);
   });
   const oldRemove=removeImage;
-  removeImage=function(index){oldRemove(index);tempImages(rawImages);};
+  removeImage=function(index){if(analyzingVerbInput)return;oldRemove(index);tempImages(rawImages);if(!rawImages.length)window.finishScannedImport();};
   const oldAnalyze=analyzePages;
   let analyzingVerbInput=false;
   analyzePages=async function(){
-    if(!navigator.onLine)return;
+    if(!navigator.onLine||analyzingVerbInput)return;
+    if(!pendingScanBook&&chosenBook){pendingScanBook={kind:"existing",bookId:chosenBook};save(STORE+"_pendingScanBook",pendingScanBook);}
     analyzingVerbInput=true;updateVerbReadiness();
     analysisInterrupted=false;updateOnlineState();
     try{
@@ -600,10 +639,10 @@
 
   function updateOnlineState(){
     const online=navigator.onLine;
-    for(const key of ["cameraInput","galleryInput"]){get(key).disabled=!online;}
-    for(const key of ["cameraPickerBtn","galleryPickerBtn"]){get(key).disabled=!online;}
+    for(const key of ["cameraInput","galleryInput"]){get(key).disabled=!online||analyzingVerbInput;}
+    for(const key of ["cameraPickerBtn","galleryPickerBtn"]){get(key).disabled=!online||analyzingVerbInput;}
     const btn=get("analyzeBtn");if(btn){
-      btn.disabled=!online;
+      btn.disabled=!online||analyzingVerbInput;
       if(!online&&rawImages.length){analysisInterrupted=true;btn.textContent="Analyse abgebrochen – Offline";}
       else if(analysisInterrupted&&rawImages.length)btn.textContent="Analyse kann fortgesetzt werden";
       else if(!rawImages.length)btn.textContent="Seiten analysieren & Vokabeln laden";
@@ -1402,7 +1441,7 @@
     const normalizeMerge=value=>String(value||"").normalize("NFKC").replace(/\[[^\]]*\]/g,"")
       .replace(/\((?:AE|BE|AmE|BrE|pl|sg|infml|fml|formal|informal|nicht zählbar)(?:[^()]*)\)/gi,"")
       .replace(/^\s*\(to\)\s*/i,"to ").replace(/^\s*to\s+/i,"").replace(/\s+/g," ").trim().replace(/[,;]\s*$/, "").trim().toLocaleLowerCase();
-    const identity=v=>[String(v.page||"?"),v.kind||"words",normalizeMerge(v.foreign),normalizeMerge(v.german),v.tense||"",v.infinitive||"",v.person||""].join("\u0001").toLocaleLowerCase();
+    const identity=v=>[String(v.page||"?"),v.kind||"words",normalizeMerge(v.foreign),normalizeMerge(v.german),normalizeMerge(v.tense),normalizeMerge(v.infinitive||v.verbId),normalizeMerge(v.person)].join("\u0001").toLocaleLowerCase();
     const known=new Map(destinationVocab.map(v=>[identity(v),v.id]));
     const remappedIds=new Map();
     const next=[];
@@ -1454,6 +1493,7 @@
         updatedAt:now});
     }
     specials=specials.filter(x=>x.bookId!==source.id);
+    for(const entry of next)if(entry.sourceBookId===source.id){entry.sourceBookId=target.id;entry.updatedAt=now;}
     save(key,next);
     target.name=newName;target.updatedAt=now;
     markDeleted("book",source,now);books=books.filter(x=>x.id!==source.id);

@@ -17,7 +17,8 @@
  function restoreEntry(entry,book,all){
   if(book.lang!=='en-US'||entry.kind!=='verb-infinitive')return entry;
   const current=sourcePhrase(entry.infinitive||entry.foreign).phrase;
-  const candidates=all.filter(v=>v.bookId===book.sourceBookId&&String(v.page)===String(entry.page)&&
+  const sourceBookId=Object.prototype.hasOwnProperty.call(entry,'sourceBookId')?entry.sourceBookId:book.sourceBookId;
+  const candidates=all.filter(v=>sourceBookId&&v.bookId===sourceBookId&&String(v.page)===String(entry.page)&&
    (!v.kind||v.kind==='words')&&/^\s*(?:\(to\)|to)\s+/i.test(v.foreign||''))
    .filter(v=>{const full=sourcePhrase(v.foreign).phrase;return full===current||full.startsWith(current+' ')||full.startsWith(current+' (');});
   // Ambiguous same-page homonyms must never be silently combined.

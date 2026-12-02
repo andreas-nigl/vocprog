@@ -26,7 +26,7 @@ test('A new scan book remains distinct after language detection and can be renam
  const h=setup();h.addBook('fr-FR','Alt','verbs');
  const result=new Function('h',`
  const books=h.state.books,addBook=h.addBook;let pendingScanBook={kind:'verbs',name:'Neu'},chosenBook='1';
- const window={},LANGS={'fr-FR':'Französisch'},STORE='test',localStorage={removeItem(){},setItem(){}},get=()=>({});
+ const window={},LANGS={'fr-FR':'Französisch'},STORE='test',localStorage={removeItem(){},setItem(){}},get=()=>({}),save=()=>{};
  const chooseBook=id=>chosenBook=id,bookKind=b=>b.kind,persistMetadata=()=>{},loadFromLocalStorage=()=>{},refreshBookChoices=()=>{};
  ${fragment('  window.acceptScannedLanguage=','  window.isSelectedVerbBook=')}
  window.acceptScannedLanguage('fr-FR');

@@ -30,12 +30,13 @@ test('Grouped principal parts retain all required forms but accept one meaning p
 });
 const source=fs.readFileSync(path.join(__dirname,'../vocprog-enhancements.js'),'utf8');
 function grader(item){
- const elements={answerInput:{value:''},answerFeedback:{},targetText:{classList:{remove(){}}}},events=[];
+ const elements={answerInput:{value:''},answerFeedback:{},targetText:{classList:{toggle(){}}}},events=[];
  const script=source.slice(source.indexOf('  const oldGrade=window.gradeCurrentAnswer;'),source.indexOf('  function resetRecord('));
  const window={VOCVerbPresentation:api,gradeCurrentAnswer:()=>events.push('old')};
  new Function('window','elements','item','events',`
- let analyzedThisCard=false,currentIndex=0;const trainingItems=[item],get=id=>elements[id],simplified=${normalize.toString()},logEvent=(type,item,event)=>events.push(event);
- ${script}`)(window,elements,item,events);
+ let analyzedThisCard=false,currentIndex=0,isMasked=true;const trainingItems=[item],get=id=>elements[id],simplified=${normalize.toString()},logEvent=(type,item,event)=>events.push(event);
+ ${source.slice(source.indexOf('  function renderPracticeAnswer('),source.indexOf('  const oldShow=showCard;'))}
+  ${script}`)(window,elements,item,events);
  return answer=>{elements.answerInput.value=answer;window.gradeCurrentAnswer();return events[0];};
 }
 test('Actual verb grader accepts a single German option and preserves strict grouped French answers',()=>{
@@ -47,11 +48,12 @@ test('Actual verb grader accepts a single German option and preserves strict gro
 });
 test('Normal vocabulary grader accepts a comma-separated German meaning; sentences retain their existing rule',()=>{
  const script=source.slice(source.indexOf('  window.gradeCurrentAnswer=function(){'),source.indexOf('  window.advanceOrGrade='));
- const window={VOCVerbPresentation:api},elements={answerInput:{value:'legen'},targetText:{classList:{remove(){}}},answerFeedback:{}},events=[];
+ const window={VOCVerbPresentation:api},elements={answerInput:{value:'legen'},targetText:{classList:{toggle(){}}},answerFeedback:{}},events=[];
  new Function('window','elements','events',`
- let analyzedThisCard=false,currentIndex=0,trainingItems=[{kind:'words',tLang:'de-DE',target:'setzen, stellen, legen'}];
+ let analyzedThisCard=false,currentIndex=0,isMasked=true,trainingItems=[{kind:'words',tLang:'de-DE',target:'setzen, stellen, legen'}];
  const simplified=${normalize.toString()},get=id=>elements[id],logEvent=(type,item,event)=>events.push(event);
- ${script}`)(window,elements,events);
+ ${source.slice(source.indexOf('  function renderPracticeAnswer('),source.indexOf('  const oldShow=showCard;'))}
+  ${script}`)(window,elements,events);
  window.gradeCurrentAnswer();assert.equal(events[0].correct,true);
 });
 

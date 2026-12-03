@@ -79,9 +79,9 @@ test("Actual normal grading handler uses stored direct translations and preserve
  const source=fs.readFileSync(require.resolve("../vocprog-enhancements.js"),"utf8");
  const start=source.indexOf("  window.gradeCurrentAnswer=function(){"),end=source.indexOf("  window.advanceOrGrade=",start);
  const run=new Function("api","item","value",[
- "let analyzedThisCard=false,currentIndex=0;const trainingItems=[item],nodes={answerInput:{value},answerFeedback:{},targetText:{classList:{remove(){}}}};",
+ "let analyzedThisCard=false,currentIndex=0,isMasked=true;const trainingItems=[item],nodes={answerInput:{value},answerFeedback:{},targetText:{classList:{toggle(){}}}};",
  "let result;const window={VOCAnswerRules:api},get=id=>nodes[id],simplified=api.normalizeWord,logEvent=(action,item,data)=>result=data.correct;",
- source.slice(start,end),"window.gradeCurrentAnswer();return result;"
+ source.slice(source.indexOf("  function renderPracticeAnswer("),source.indexOf("  const oldShow=showCard;")),source.slice(start,end),"window.gradeCurrentAnswer();return result;"
  ].join("\n"));
  const record={foreign:"(to) refuse",german:"ablehnen; sich weigern",lang:"en-US"};
  assert.equal(run(api,{kind:"words",record,target:record.foreign,tLang:"en-US"},"refuse"),true);
@@ -120,9 +120,9 @@ test("Actual explicit verb grading preserves optional labels and German synonym 
  const end=source.indexOf("\n\n\n  function resetRecord",start);
  const presentation=require("../vocprog-verb-presentation.js");
  const run=new Function("api","presentation","item","value",[
- "let analyzedThisCard=false,currentIndex=0;const trainingItems=[item],nodes={answerInput:{value},answerFeedback:{},targetText:{classList:{remove(){}}}};",
+ "let analyzedThisCard=false,currentIndex=0,isMasked=true;const trainingItems=[item],nodes={answerInput:{value},answerFeedback:{},targetText:{classList:{toggle(){}}}};",
  "let result;const window={VOCAnswerRules:api,VOCVerbPresentation:presentation},get=id=>nodes[id],simplified=x=>x.toLowerCase().replace(/[.!?,;:]/g,' ').replace(/\\s+/g,' ').trim(),logEvent=(action,item,data)=>result=data.correct;",
- source.slice(start,end),"window.gradeCurrentAnswer();return result;"
+ source.slice(source.indexOf("  function renderPracticeAnswer("),source.indexOf("  const oldShow=showCard;")),source.slice(start,end),"window.gradeCurrentAnswer();return result;"
  ].join("\n"));
  const item={kind:"verbs",record:{kind:"verb-imperative"},target:"(tu) mets / (nous) mettons / (vous) mettez",tLang:"fr-FR"};
  assert.equal(run(api,presentation,item,"mets / mettons / mettez"),true);

@@ -700,15 +700,19 @@
   };
   const originalRecognition=startSpeechRecognition;
   startSpeechRecognition=function(){
+    if(analyzedThisCard)return;
     const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
     if(!SpeechRecognition){alert("Spracherkennung hier nicht verfügbar.");return;}
     const recognition=new SpeechRecognition();
+    const session=practiceSession,index=currentIndex;
+    const current=()=>session===practiceSession&&index===currentIndex&&!analyzedThisCard;
     recognition.lang=trainingItems[currentIndex]?.tLang||get("targetLang").value;
     recognition.onresult=e=>{
+      if(!current())return;
       get("answerInput").value=e.results[0][0].transcript;
       get("answerInput").focus();
     };
-    recognition.onerror=e=>get("answerFeedback").textContent=e.error==="not-allowed"?"Mikrofon oder Spracherkennung blockiert. Bitte Mikrofonzugriff in den Website-Einstellungen und im Betriebssystem erlauben und die Seite neu laden.":"Spracherkennung: "+e.error;
+    recognition.onerror=e=>{if(current())get("answerFeedback").textContent=e.error==="not-allowed"?"Mikrofon oder Spracherkennung blockiert. Bitte Mikrofonzugriff in den Website-Einstellungen und im Betriebssystem erlauben und die Seite neu laden.":"Spracherkennung: "+e.error;};
     recognition.start();
   };
   function logEvent(action,item,other={}){
@@ -716,10 +720,15 @@
       page:String(item.page||"?"),pages:(item.pages?.length?item.pages:[item.page||"?"]).map(String),kind:item.kind||"words",
       sourceId:item.sourceId||item.ref||"",at:new Date().toISOString(),
       action,...other};
-    history.push(entry);save(STORE+"_events",history);scheduleSync();
+    // Session state must not depend on localStorage or cloud statistics.
+    // In particular a quota error must not discard an already graded answer.
+    if(practiceSession&&action==="graded"&&!practiceSession.grade(currentIndex,other.correct===true,other.answer||""))return null;
     if(practiceSession&&action==="spoken")practiceSession.speak();
+    history.push(entry);
+    try{save(STORE+"_events",history);}
+    catch(error){console.warn("VOC: Lernstatistik vorläufig nur im Speicher; Synchronisierung wird weiterhin versucht.",error);}
+    scheduleSync();
     if(practiceSession&&action==="graded"){
-      practiceSession.grade(currentIndex,other.correct===true,other.answer||"");
       updatePracticeCounter();
       if(practiceSession.complete())finishPractice();
     }
@@ -750,17 +759,24 @@
     }
     get("practiceResultDialog").showModal();
   }
+  // Single rendering path for new assessments and already answered cards.
+  function renderPracticeAnswer(previous){
+    analyzedThisCard=!!previous;
+    const input=get("answerInput"),feedback=get("answerFeedback");
+    input.value=previous?.answer||"";
+    input.readOnly=!!previous;
+    input.className=previous?(previous.correct?"answer-correct":"answer-wrong"):"";
+    feedback.textContent=previous?(previous.correct?"Richtig":"Nicht richtig – Lösung aufgedeckt"):"";
+    isMasked=!previous;
+    get("targetText").classList.toggle("masked",isMasked);
+  }
   const oldShow=showCard;
   showCard=function(){
     oldShow();
     if(!practiceSession||practiceSession.items!==trainingItems)practiceSession=window.VOCPractice.create(trainingItems);
     updatePracticeCounter();
-    const previous=practiceSession.answers.get(currentIndex);
-    analyzedThisCard=!!previous;
-    const input=get("answerInput"),feedback=get("answerFeedback");
-    input.value=previous?.answer||"";input.className=previous?(previous.correct?"answer-correct":"answer-wrong"):"";
-    feedback.textContent=previous?(previous.correct?"Richtig":"Nicht richtig – zur Wiederholung angehängt"):"";
-    if(previous)get("targetText").classList.remove("masked");
+    renderPracticeAnswer(practiceSession.answers.get(currentIndex));
+    const input=get("answerInput");
     const item=trainingItems[currentIndex];
     input.placeholder=window.VOCAnswerRules?.answerHint(item)||window.VOCVerbPresentation?.germanAnswerHint(item)||"Übersetzung eingeben …";
     if(!practiceSession.shown.has(currentIndex)){
@@ -795,10 +811,7 @@
       item.tLang==="de-DE"&&item.kind==="words"?
         window.VOCVerbPresentation.matchesGermanAnswer(given,item,simplified):
         alternatives.some(s=>simplified(s)===simplified(given));
-    analyzedThisCard=true;
-    input.className=correct?"answer-correct":"answer-wrong";
-    get("answerFeedback").textContent=correct?"Richtig":"Nicht richtig – Lösung aufgedeckt";
-    get("targetText").classList.remove("masked");
+    renderPracticeAnswer({correct,answer:given});
     logEvent("graded",item,{correct,answer:given});
   };
   window.advanceOrGrade=function(){
@@ -1526,10 +1539,7 @@
       grouped?normalizeGroup(given)===normalizeGroup(expected):
       (item.acceptedTargets||expected.split(/\s*(?:;|\bor\b)\s*/i))
         .some(candidate=>normalized(given)===normalized(candidate));
-    analyzedThisCard=true;
-    input.className=correct?"answer-correct":"answer-wrong";
-    get("answerFeedback").textContent=correct?"Richtig":"Nicht richtig – Lösung aufgedeckt";
-    get("targetText").classList.remove("masked");
+    renderPracticeAnswer({correct,answer:given});
     logEvent("graded",item,{correct,answer:given,foreign:item.record?.foreign||""});
   };
 

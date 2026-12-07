@@ -696,7 +696,7 @@
       speechSynthesis.speak(utterance);
     }
     speakIndex(0);
-    if(lastShownEvent&&item)logEvent("spoken",item,{side:type});
+    if(item&&practiceSession)logEvent("spoken",item,{side:type});
   };
   const originalRecognition=startSpeechRecognition;
   startSpeechRecognition=function(){
@@ -716,28 +716,32 @@
     recognition.start();
   };
   function logEvent(action,item,other={}){
-    const entry={id:id(),bookId:item.bookId||chosenBook,
-      page:String(item.page||"?"),pages:(item.pages?.length?item.pages:[item.page||"?"]).map(String),kind:item.kind||"words",
-      sourceId:item.sourceId||item.ref||"",at:new Date().toISOString(),
-      action,...other};
-    // Session state must not depend on localStorage or cloud statistics.
-    // In particular a quota error must not discard an already graded answer.
-    if(practiceSession&&action==="graded"&&!practiceSession.grade(currentIndex,other.correct===true,other.answer||""))return null;
-    if(practiceSession&&action==="spoken")practiceSession.speak();
-    history.push(entry);
-    try{save(STORE+"_events",history);}
-    catch(error){console.warn("VOC: Lernstatistik vorläufig nur im Speicher; Synchronisierung wird weiterhin versucht.",error);}
-    scheduleSync();
-    if(practiceSession&&action==="graded"){
+    // Commit the attempt before statistics, timestamps, IDs or synchronization.
+    // The visible evaluation, counter and queue share this one session state.
+    if(action==="graded"){
+      if(!practiceSession||!practiceSession.grade(currentIndex,other.correct===true,other.answer||""))return null;
+      renderPracticeAnswer(practiceSession.answers.get(currentIndex));
       updatePracticeCounter();
-      if(practiceSession.complete())finishPractice();
     }
+    if(practiceSession&&action==="spoken")practiceSession.speak();
+    let entry=null;
+    try{
+      entry={id:id(),bookId:item.bookId||chosenBook,
+        page:String(item.page||"?"),pages:(item.pages?.length?item.pages:[item.page||"?"]).map(String),kind:item.kind||"words",
+        sourceId:item.sourceId||item.ref||"",at:new Date().toISOString(),action,...other};
+      history.push(entry);
+      save(STORE+"_events",history);
+    }catch(error){console.warn("VOC: Lernstatistik konnte vorläufig nicht lokal gespeichert werden.",error);}
+    try{scheduleSync();}catch(error){console.warn("VOC: Synchronisierung konnte nicht geplant werden.",error);}
+    if(action==="graded"&&practiceSession?.complete())finishPractice();
     return entry;
   }
   let practiceSession=null;
   function updatePracticeCounter(){
-    const progress=practiceSession.progress(currentIndex);
-    get("counter").textContent=progress.current+" / "+progress.total;
+    const progress=practiceSession.progress();
+    const counter=get("counter");
+    counter.textContent=progress.current+" / "+progress.total;
+    counter.title=progress.correct+" richtig abgeschlossen"+(progress.skipped?" · "+progress.skipped+" übersprungen":"");
   }
   function finishPractice(){
     if(!practiceSession?.complete())return;
@@ -811,7 +815,6 @@
       item.tLang==="de-DE"&&item.kind==="words"?
         window.VOCVerbPresentation.matchesGermanAnswer(given,item,simplified):
         alternatives.some(s=>simplified(s)===simplified(given));
-    renderPracticeAnswer({correct,answer:given});
     logEvent("graded",item,{correct,answer:given});
   };
   window.advanceOrGrade=function(){
@@ -828,6 +831,11 @@
     if(!analyzedThisCard&&get("answerInput").value.trim()){
       window.gradeCurrentAnswer();
       return;
+    }
+    if(practiceSession&&currentIndex>=trainingItems.length-1){
+      if(practiceSession.complete()){finishPractice();return;}
+      const pending=practiceSession.pendingIndex();
+      if(pending>=0&&pending!==currentIndex){currentIndex=pending;showCard();return;}
     }
     originalNextCard();
   };
@@ -1539,7 +1547,6 @@
       grouped?normalizeGroup(given)===normalizeGroup(expected):
       (item.acceptedTargets||expected.split(/\s*(?:;|\bor\b)\s*/i))
         .some(candidate=>normalized(given)===normalized(candidate));
-    renderPracticeAnswer({correct,answer:given});
     logEvent("graded",item,{correct,answer:given,foreign:item.record?.foreign||""});
   };
 
